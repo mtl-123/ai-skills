@@ -1,0 +1,43 @@
+name: Docker 镜像发布
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ '*' ]
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: {{APP_NAME}}
+    env:
+      CI_COMMIT: ${{ github.sha }}
+      CI_REF: ${{ github.ref }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - name: 校验发布参数并运行测试
+      shell: bash
+      run: bash scripts/ci-test.sh
+    - name: 构建多服务镜像
+      shell: bash
+      run: bash scripts/ci-build.sh
+    - name: 发布镜像到 Harbor
+      if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+      shell: bash
+      env:
+        HARBOR_HOST: {{HARBOR_HOST}}
+        HARBOR_PROJECT: {{HARBOR_PROJECT}}
+        HARBOR_USERNAME: ${{ secrets.HARBOR_USERNAME }}
+        HARBOR_PASSWORD: ${{ secrets.HARBOR_PASSWORD }}
+      run: bash scripts/ci-push.sh
+    - name: 打包并发布部署包到 Gitea 发行版
+      if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+      shell: bash
+      env:
+        GITEA_SERVER_URL: ${{ github.server_url }}
+        GITEA_REPOSITORY: ${{ github.repository }}
+        GITEA_TOKEN: ${{ secrets.GITEA_TOKEN || github.token }}
+        HARBOR_HOST: {{HARBOR_HOST}}
+        HARBOR_PROJECT: {{HARBOR_PROJECT}}
+      run: bash scripts/ci-release.sh

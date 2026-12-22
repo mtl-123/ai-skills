@@ -56,7 +56,7 @@ group_skills() {
       echo "archify agent-reach find-skills"
       ;;
     devops)
-      echo "codebase-dead-file-audit docker-bind-mount-migration docker-release-verify legacy-test-suite-revival remote-code-sync remote-host-recon"
+      echo "codebase-dead-file-audit docker-bind-mount-migration docker-deploy-standard docker-release-verify legacy-test-suite-revival remote-code-sync remote-host-recon"
       ;;
     frontend)
       echo "deploy-to-vercel vercel-cli-with-tokens vercel-composition-patterns vercel-optimize vercel-react-best-practices vercel-react-native-skills vercel-react-view-transitions web-design-guidelines"

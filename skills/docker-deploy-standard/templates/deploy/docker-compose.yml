@@ -1,0 +1,89 @@
+name: {{APP_NAME}}-prod
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: local
+services:
+  postgres:
+    <<: *service
+    image: ${IMAGE_PREFIX:?}/postgres:${VERSION:?}
+    shm_size: 256m
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-{{APP_DB}}}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?}
+      TZ: Asia/Shanghai
+    ports:
+      - '${POSTGRES_BIND_ADDRESS:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432'
+    volumes:
+      - ./data/postgres:/var/lib/postgresql
+      - ./config/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./config/postgres-init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U postgres -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  redis:
+    <<: *service
+    image: ${IMAGE_PREFIX:?}/redis:${VERSION:?}
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+    command: ['sh', '-ec', 'exec docker-entrypoint.sh redis-server /etc/redis/redis.conf --requirepass "$$REDIS_PASSWORD"']
+    volumes:
+      - ./data/redis:/data
+      - ./config/redis.conf:/etc/redis/redis.conf:ro
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  backend:
+    <<: *service
+    image: ${IMAGE_PREFIX:?}/backend:${VERSION:?}
+    user: '${APP_UID:-1000}:${APP_GID:-1000}'
+    env_file: ./config/backend.env
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?}
+      DB_HOST: postgres
+      DB_PORT: '5432'
+      POSTGRES_DB: ${POSTGRES_DB:-{{APP_DB}}}
+      POSTGRES_USER: {{APP_DB}}
+      POSTGRES_PASSWORD: ${APP_DB_PASSWORD:?}
+      DB_SSLMODE: disable
+      REDIS_HOST: redis
+      REDIS_PORT: '6379'
+      REDIS_USER: default
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:18080}
+      CORS_ALLOWED_ORIGINS: ${PUBLIC_BASE_URL:-http://localhost:18080}
+      REFRESH_COOKIE_SECURE: ${REFRESH_COOKIE_SECURE:-true}
+    volumes:
+      - ./data/app:/data
+      - ./logs/backend:/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:{{BACKEND_PORT}}{{HEALTH_PATH}}']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  frontend:
+    <<: *service
+    image: ${IMAGE_PREFIX:?}/frontend:${VERSION:?}
+    ports:
+      - '${HTTP_BIND_ADDRESS:-0.0.0.0}:${HTTP_PORT:-18080}:80'
+    volumes:
+      - ./logs/nginx:/var/log/nginx
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1{{HEALTH_PATH}}']
+      interval: 10s
+      timeout: 3s
+      retries: 6

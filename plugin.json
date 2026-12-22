@@ -1,7 +1,7 @@
 {
   "name": "ai-skills",
   "displayName": "AI Skills 跨客户端技能库",
-  "description": "统一管理的跨客户端 AI Agent 技能集（26 个技能），涵盖马克飞象 Markdown（自动调用+自定义CSS+本地预览）、架构绘图、运维发布、React/Vercel 最佳实践与企业微信 CLI 套件，原生支持 Antigravity、Codex CLI、Claude Code、Cursor 与 Gemini CLI。",
+  "description": "统一管理的跨客户端 AI Agent 技能集（27 个技能），涵盖马克飞象 Markdown（自动调用+自定义CSS+本地预览）、标准化容器部署模板、架构绘图、运维发布、React/Vercel 最佳实践与企业微信 CLI 套件，原生支持 Antigravity、Codex CLI、Claude Code、Cursor 与 Gemini CLI。",
   "version": "1.0.0",
   "logo": "assets/logo.svg",
   "homepage": "https://github.com/mtl-123/ai-skills",

@@ -1,0 +1,39 @@
+name: {{APP_NAME}}-prod
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: local
+services:
+  backend:
+    <<: *service
+    image: ${IMAGE_PREFIX:?}/backend:${VERSION:?}
+    user: '${APP_UID:-1000}:${APP_GID:-1000}'
+    env_file: ./config/backend.env
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:18080}
+      CORS_ALLOWED_ORIGINS: ${PUBLIC_BASE_URL:-http://localhost:18080}
+      REFRESH_COOKIE_SECURE: ${REFRESH_COOKIE_SECURE:-true}
+    volumes:
+      - ./data/app:/data
+      - ./logs/backend:/logs
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:{{BACKEND_PORT}}{{HEALTH_PATH}}']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  frontend:
+    <<: *service
+    image: ${IMAGE_PREFIX:?}/frontend:${VERSION:?}
+    ports:
+      - '${HTTP_BIND_ADDRESS:-0.0.0.0}:${HTTP_PORT:-18080}:80'
+    volumes:
+      - ./logs/nginx:/var/log/nginx
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1{{HEALTH_PATH}}']
+      interval: 10s
+      timeout: 3s
+      retries: 6

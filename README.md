@@ -1,6 +1,6 @@
 # AI Skills（跨客户端 AI Agent 技能与插件库）
 
-个人与团队通用的跨客户端 **AI Agent Skills / Plugins** 仓库，统一收口 **26 个精选技能**（含新增的 **马克飞象 `marxico-markdown` 自动排版插件**），一套仓库原生兼容：
+个人与团队通用的跨客户端 **AI Agent Skills / Plugins** 仓库，统一收口 **27 个精选技能**（含 **马克飞象 `marxico-markdown`** 与 **标准化容器部署 `docker-deploy-standard`**），一套仓库原生兼容：
 
 - **Antigravity**（原生插件 `plugin.json` + 自动路由规则 `rules/AGENTS.md`）
 - **OpenAI Codex / Codex CLI**（`~/.codex/skills/` + `~/.codex/AGENTS.md` 或项目级 `.agents/skills/` + `AGENTS.md`）
@@ -46,7 +46,7 @@ ai-skills/
 ├── assets/
 │   └── logo.svg                               # 插件集图标
 ├── .skills-manager/                           # Skills Manager 同步元数据（已对齐 skills/<name> 路径）
-└── skills/                                    # 统一开放 Agent Skills 目录（共 26 个）
+└── skills/                                    # 统一开放 Agent Skills 目录（共 27 个）
     ├── marxico-markdown/                      # ✨ 马克飞象 Markdown 语法 + custom.css + preview.py
     ├── writing-guidelines/
     ├── archify/
@@ -54,6 +54,7 @@ ai-skills/
     ├── find-skills/
     ├── codebase-dead-file-audit/
     ├── docker-bind-mount-migration/
+    ├── docker-deploy-standard/                # ✨ 标准化容器部署与 CI/CD 交付模板
     ├── docker-release-verify/
     ├── legacy-test-suite-revival/
     ├── remote-code-sync/
@@ -183,7 +184,7 @@ npx skills add mtl-123/ai-skills --skill marxico-markdown
 
 ---
 
-## 三、全部 26 个技能分类总览
+## 三、全部 27 个技能分类总览
 
 ### 1. 文档写作与排版（`--group docs`，2 个）
 
@@ -200,12 +201,13 @@ npx skills add mtl-123/ai-skills --skill marxico-markdown
 | `agent-reach` | `skills/agent-reach` | 网页、搜索、社媒、视频与技术资讯的多渠道检索策略 |
 | `find-skills` | `skills/find-skills` | 帮助检索并安装开放生态中的 Agent Skills |
 
-### 3. 运维部署与工程治理（`--group devops`，6 个）
+### 3. 运维部署与工程治理（`--group devops`，7 个）
 
 | 技能名称 | 路径 | 功能说明 |
 | :--- | :--- | :--- |
 | `codebase-dead-file-audit` | `skills/codebase-dead-file-audit` | 代码库无用/死文件审计，并通过构建与测试闭环验证存废 |
 | `docker-bind-mount-migration` | `skills/docker-bind-mount-migration` | 运行中容器 bind mount 数据目录的零丢失、保权限安全迁移 |
+| `docker-deploy-standard` | `skills/docker-deploy-standard` | **标准化容器部署与 CI/CD 交付模板**：内置/外接库双模式 Compose、`init.sh`、宿主机 `./data/` 持久化、Nginx 反代、Schema 迁移与 Tag 发布流水线 |
 | `docker-release-verify` | `skills/docker-release-verify` | Docker 镜像构建防缓存污染、回滚点留存与生产产物一致性校验 |
 | `legacy-test-suite-revival` | `skills/legacy-test-suite-revival` | 遗留损坏测试套件修复与空库可重复执行的 E2E 闭环建设 |
 | `remote-code-sync` | `skills/remote-code-sync` | 本地代码同步到远程 Linux 主机并执行远程编译与测试验证 |
@@ -264,7 +266,33 @@ python3 skills/marxico-markdown/scripts/preview.py <你的文档.md> --line-numb
 
 ---
 
-## 五、后续维护与新增技能规范
+## 五、`docker-deploy-standard` 单独安装与使用方法
+
+### 1. 单独安装该技能
+
+```bash
+# 方式 A：通过本仓库 install.sh 仅安装 docker-deploy-standard（不装其他技能）
+./install.sh --target antigravity --skill docker-deploy-standard   # Antigravity
+./install.sh --target codex --skill docker-deploy-standard         # Codex CLI
+./install.sh --target claude --skill docker-deploy-standard        # Claude Code
+./install.sh --target cursor --skill docker-deploy-standard        # Cursor
+
+# 方式 B：使用社区 skills CLI 直接从 GitHub 安装单个技能
+npx skills add mtl-123/ai-skills --skill docker-deploy-standard
+```
+
+### 2. 在新项目中使用
+
+1. 安装后，在新项目根目录向 AI 助手发起指令：
+   > “按 `docker-deploy-standard` 标准给我搭建这个项目的部署和 CI/CD 结构”
+2. Agent 会自动读取 `skills/docker-deploy-standard/SKILL.md` 与 `templates/`，按项目名、数据库名、端口与镜像仓库替换占位符，自动生成：
+   - `deploy/`（模式 A 内置库 4 容器 `docker-compose.yml`、模式 B 外接库 2 容器 `docker-compose.external.yml`、`init.sh`、`.env.example`、`config/`）
+   - `.gitea/workflows/ci.yml` 与 `scripts/ci-release.sh`（Git Tag 驱动镜像推送与不含源码的纯部署包发布）
+3. 在服务器解压部署包后，只需执行 `./init.sh internal`（或 `external`）→ 补全 `.env` 的 `VERSION` 与 `PUBLIC_BASE_URL` → `docker-compose up -d --wait` 即可完成上线。
+
+---
+
+## 六、后续维护与新增技能规范
 
 新增技能时，只需：
 1. 在 `skills/<new-skill-name>/` 下创建 `SKILL.md`（包含 `name` 与 `description` YAML frontmatter），附属脚本/资源放同级 `scripts/`、`assets/`、`references/`。
