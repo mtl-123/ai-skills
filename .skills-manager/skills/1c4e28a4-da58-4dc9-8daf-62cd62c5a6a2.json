@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "skill_id": "1c4e28a4-da58-4dc9-8daf-62cd62c5a6a2",
-  "path": "wecomcli-contact",
-  "path_key": "wecomcli-contact",
+  "path": "skills/wecomcli-contact",
+  "path_key": "skills/wecomcli-contact",
   "enabled": true,
   "tags": [],
   "source": {

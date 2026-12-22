@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "skill_id": "12ee99db-03eb-4196-8633-3c2f04353585",
+  "path": "skills/marxico-markdown",
+  "path_key": "skills/marxico-markdown",
+  "enabled": true,
+  "tags": [
+    "markdown",
+    "marxico",
+    "evernote"
+  ],
+  "source": {
+    "type": "local",
+    "ref": null,
+    "subpath": null,
+    "branch": null
+  }
+}

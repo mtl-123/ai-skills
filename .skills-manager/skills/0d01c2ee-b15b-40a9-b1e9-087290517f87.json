@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "skill_id": "0d01c2ee-b15b-40a9-b1e9-087290517f87",
-  "path": "wecomcli-schedule",
-  "path_key": "wecomcli-schedule",
+  "path": "skills/wecomcli-schedule",
+  "path_key": "skills/wecomcli-schedule",
   "enabled": true,
   "tags": [],
   "source": {

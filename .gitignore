@@ -4,3 +4,6 @@ Thumbs.db
 .skills-manager.lock
 __pycache__/
 *.pyc
+*.marxico-preview.html
+.env
+node_modules/

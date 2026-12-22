@@ -1,0 +1,195 @@
+/**
+ * 马克飞象（https://maxiang.io/）自定义渲染 CSS
+ *
+ * 推荐配套「设置 → 样式」配置：
+ * - 代码高亮：Dark
+ * - 显示代码块行号：按需勾选（已做样式兼容）
+ * - LaTeX 输出格式：PNG（印象笔记各端兼容性最佳）
+ * - 字号：16（可按需勾选「字号应用到 Evernote 文档」）
+ * - 文档字体："PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Arial, sans-serif
+ * - 编辑器字体："JetBrains Mono", "Fira Code", "Courier New", monospace
+ *
+ * 使用方式：将本文件内容完整复制到 maxiang.io「设置 → 样式 → 自定义渲染CSS」输入框并点击确定。
+ */
+
+body {
+  font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.75;
+  color: #24292f;
+  word-wrap: break-word;
+}
+
+/* 标题层级 */
+h1, h2, h3, h4, h5, h6 {
+  font-weight: 600;
+  color: #16202a;
+  line-height: 1.35;
+  margin-top: 1.4em;
+  margin-bottom: 0.65em;
+}
+
+h1 {
+  font-size: 1.85em;
+  padding-bottom: 0.35em;
+  border-bottom: 2px solid #1f7a5a;
+}
+
+h2 {
+  font-size: 1.45em;
+  padding-left: 0.55em;
+  border-left: 4px solid #1f7a5a;
+  padding-bottom: 0.2em;
+  border-bottom: 1px solid #e5ebe8;
+}
+
+h3 {
+  font-size: 1.2em;
+  color: #1b5e46;
+}
+
+h4 {
+  font-size: 1.05em;
+  color: #2c3e50;
+}
+
+/* 段落与分隔线 */
+p {
+  margin: 0.75em 0;
+}
+
+hr {
+  border: none;
+  border-top: 1px solid #d8e2dd;
+  margin: 1.8em 0;
+}
+
+/* 链接与强调 */
+a {
+  color: #1f7a5a;
+  text-decoration: none;
+  border-bottom: 1px dashed rgba(31, 122, 90, 0.45);
+}
+
+a:hover {
+  color: #14533d;
+  border-bottom-style: solid;
+}
+
+strong {
+  color: #111827;
+  font-weight: 600;
+}
+
+del {
+  color: #6b7280;
+}
+
+/* 引用块（提示 / 注意） */
+blockquote {
+  margin: 1em 0;
+  padding: 0.75em 1.1em;
+  color: #374151;
+  background-color: #f3faf7;
+  border-left: 4px solid #1f7a5a;
+  border-radius: 0 6px 6px 0;
+}
+
+blockquote > :first-child {
+  margin-top: 0;
+}
+
+blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+/* 列表与任务复选框 */
+ul, ol {
+  padding-left: 1.75em;
+  margin: 0.6em 0;
+}
+
+li {
+  margin: 0.3em 0;
+}
+
+li > p {
+  margin: 0.3em 0;
+}
+
+/* 行内代码与暗色代码块（配套 Dark 代码高亮） */
+code {
+  font-family: "JetBrains Mono", "Fira Code", "SFMono-Regular", Consolas, "Courier New", monospace;
+  font-size: 0.88em;
+  padding: 0.16em 0.42em;
+  margin: 0 0.12em;
+  color: #b42318;
+  background-color: #f3f4f6;
+  border: 1px solid #e5e7eb;
+  border-radius: 4px;
+}
+
+pre {
+  margin: 1.1em 0;
+  padding: 0.95em 1.15em;
+  overflow-x: auto;
+  background-color: #1e222a;
+  border-radius: 8px;
+  line-height: 1.6;
+}
+
+pre code {
+  padding: 0;
+  margin: 0;
+  color: #e6edf3;
+  background-color: transparent;
+  border: none;
+  font-size: 0.88em;
+}
+
+/* 表格 */
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.2em 0;
+  font-size: 0.95em;
+}
+
+th, td {
+  padding: 0.58em 0.85em;
+  border: 1px solid #d5dfda;
+}
+
+th {
+  background-color: #eef5f2;
+  color: #163026;
+  font-weight: 600;
+}
+
+tr:nth-child(even) td {
+  background-color: #fafcfb;
+}
+
+/* 图片 */
+img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+/* 目录与脚注 */
+.toc, .table-of-contents {
+  padding: 0.85em 1.1em;
+  margin: 1em 0 1.4em;
+  background-color: #f8faf9;
+  border: 1px solid #e1e9e5;
+  border-radius: 6px;
+}
+
+.footnotes {
+  margin-top: 2em;
+  padding-top: 0.8em;
+  border-top: 1px solid #d8e2dd;
+  font-size: 0.9em;
+  color: #4b5563;
+}

@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "skill_id": "4be0cc90-4645-4dbb-a07d-35e360d407e0",
-  "path": "archify",
-  "path_key": "archify",
+  "path": "skills/archify",
+  "path_key": "skills/archify",
   "enabled": true,
   "tags": [],
   "source": {

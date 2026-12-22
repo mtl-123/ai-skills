@@ -1,0 +1,6 @@
+{
+  "name": "ai-skills",
+  "version": "1.0.0",
+  "description": "Cross-agent AI skills collection (26 skills) including Marxico Markdown auto-formatting, architecture diagrams, DevOps workflows, React/Vercel best practices, and WeCom CLI suite.",
+  "contextFileName": "GEMINI.md"
+}
