@@ -1,11 +1,11 @@
 # AI Skills（跨客户端 AI Agent 技能与插件库）
 
-个人与团队通用的跨客户端 **AI Agent Skills / Plugins** 仓库，统一收口 **27 个精选技能**（含 **马克飞象 `marxico-markdown`** 与 **标准化容器部署 `docker-deploy-standard`**），一套仓库原生兼容：
+个人与团队通用的跨客户端 **AI Agent Skills / Plugins** 仓库，统一收口 **28 个精选技能**（含 **自动省费与无损会话交接 `token-saver`**、**马克飞象 `marxico-markdown`** 与 **标准化容器部署 `docker-deploy-standard`**），一套仓库原生兼容：
 
-- **Antigravity**（原生插件 `plugin.json` + 自动路由规则 `rules/AGENTS.md`）
+- **Antigravity**（原生插件 `plugin.json` + 生命周期 `hooks.json` + 自动路由规则 `rules/AGENTS.md`）
 - **OpenAI Codex / Codex CLI**（`~/.codex/skills/` + `~/.codex/AGENTS.md` 或项目级 `.agents/skills/` + `AGENTS.md`）
-- **Claude Code**（`.claude-plugin/plugin.json` / `~/.claude/skills/` + `CLAUDE.md`）
-- **Cursor**（`.cursor/skills/` + `.cursor/rules/marxico-markdown.mdc`）
+- **Claude Code**（`.claude-plugin/plugin.json` / `~/.claude/skills/` + `~/.claude/settings.json` Hooks + `CLAUDE.md`）
+- **Cursor**（`.cursor/skills/` + `.cursor/rules/*.mdc`）
 - **Gemini CLI**（`gemini-extension.json` + `GEMINI.md` + `skills/`）
 - **通用开放 Agent Skills 生态**（`npx skills add mtl-123/ai-skills`）
 
@@ -17,12 +17,12 @@
 
 | 维度 | 调整前 | 调整后 |
 | :--- | :--- | :--- |
-| **技能目录** | 25 个技能平铺在仓库根目录，缺少统一边界 | 全部 26 个技能统一收口到标准目录 `skills/<skill-name>/`，与开放 Agent Skills 规范完全对齐 |
-| **跨客户端清单** | 无插件清单，无法被主流客户端一键识别 | 新增 `plugin.json`（Antigravity）、`.claude-plugin/plugin.json`（Claude Code）、`gemini-extension.json`（Gemini CLI）、`.cursor/rules/`（Cursor） |
-| **自动调用规则** | 无自动路由规则 | 新增 `rules/AGENTS.md`、`AGENTS.md`、`GEMINI.md`、`.cursor/rules/marxico-markdown.mdc`，支持写 Markdown 自动触发马克飞象语法 |
-| **安装与卸载** | 需手工逐个复制文件夹 | 新增幂等脚本 `install.sh`，支持按客户端、按技能名、按分组安装，并无损卸载托管规则块 |
+| **技能目录** | 25 个技能平铺在仓库根目录，缺少统一边界 | 全部 28 个技能统一收口到标准目录 `skills/<skill-name>/`，与开放 Agent Skills 规范完全对齐 |
+| **跨客户端清单** | 无插件清单，无法被主流客户端一键识别 | 新增 `plugin.json`、`hooks.json`（Antigravity）、`.claude-plugin/plugin.json`（Claude Code）、`gemini-extension.json`（Gemini CLI）、`.cursor/rules/`（Cursor） |
+| **自动调用规则** | 无自动路由规则 | 新增 `rules/AGENTS.md`、`AGENTS.md`、`GEMINI.md`、`.cursor/rules/*.mdc`，支持写 Markdown 自动触发马克飞象语法、对话自动开启 Token-Saver 省费护栏 |
+| **安装与卸载** | 需手工逐个复制文件夹 | 新增幂等脚本 `install.sh`，支持按客户端、按技能名、按分组安装，并无损卸载托管规则块与 Hooks |
 | **文档与元信息** | 无 `README.md` 与 `LICENSE` | 补齐完整中文使用说明、分类目录与 `MIT LICENSE`，并同步更新 `.skills-manager/skills/*.json` 路径 |
-| **新增技能** | 25 个技能 | 新增第 26 个技能 `skills/marxico-markdown/`（含语法规范、`assets/custom.css` 与零依赖本地预览脚本 `scripts/preview.py`） |
+| **核心自研技能** | 25 个技能 | 新增 `marxico-markdown`、`docker-deploy-standard` 与 `token-saver`（自动省费与无损会话交接插件） |
 
 ### 调整后的目录树
 
@@ -33,6 +33,7 @@ ai-skills/
 ├── .gitignore                                 # 忽略临时文件与本地预览 HTML
 ├── install.sh                                 # 跨客户端幂等安装/卸载脚本
 ├── plugin.json                                # Antigravity 原生插件清单
+├── hooks.json                                 # Antigravity 生命周期 Hook（Token-Saver 自动生效）
 ├── gemini-extension.json                      # Gemini CLI 扩展清单
 ├── .claude-plugin/
 │   └── plugin.json                            # Claude Code 插件清单
@@ -42,12 +43,14 @@ ai-skills/
 ├── GEMINI.md                                  # Gemini CLI 路由规则
 ├── .cursor/
 │   └── rules/
-│       └── marxico-markdown.mdc               # Cursor alwaysApply 规则
+│       ├── marxico-markdown.mdc               # Cursor 马克飞象 alwaysApply 规则
+│       └── token-saver.mdc                    # Cursor Token-Saver alwaysApply 规则
 ├── assets/
 │   └── logo.svg                               # 插件集图标
 ├── .skills-manager/                           # Skills Manager 同步元数据（已对齐 skills/<name> 路径）
-└── skills/                                    # 统一开放 Agent Skills 目录（共 27 个）
+└── skills/                                    # 统一开放 Agent Skills 目录（共 28 个）
     ├── marxico-markdown/                      # ✨ 马克飞象 Markdown 语法 + custom.css + preview.py
+    ├── token-saver/                           # ✨ 模型无关自动省费、死循环熔断、无损会话交接与跨项目调优
     ├── writing-guidelines/
     ├── archify/
     ├── agent-reach/
@@ -96,10 +99,11 @@ cd ai-skills
 ### 1. Antigravity
 
 ```bash
-# 方式 A：安装全部 26 个技能（作为一个全局插件 ai-skills，自动启用）
+# 方式 A：安装全部 28 个技能（作为一个全局插件 ai-skills，自动启用含 Token-Saver 钩子）
 ./install.sh --target antigravity
 
-# 方式 B：只单独安装马克飞象插件（安装为独立插件 marxico-markdown）
+# 方式 B：只单独安装某个带自动规则/钩子的独立插件
+./install.sh --target antigravity --skill token-saver
 ./install.sh --target antigravity --skill marxico-markdown
 
 # 方式 C：仅安装到某个项目仓库（提交到 Git 供团队共享）
@@ -184,7 +188,7 @@ npx skills add mtl-123/ai-skills --skill marxico-markdown
 
 ---
 
-## 三、全部 27 个技能分类总览
+## 三、全部 28 个技能分类总览
 
 ### 1. 文档写作与排版（`--group docs`，2 个）
 
@@ -201,10 +205,11 @@ npx skills add mtl-123/ai-skills --skill marxico-markdown
 | `agent-reach` | `skills/agent-reach` | 网页、搜索、社媒、视频与技术资讯的多渠道检索策略 |
 | `find-skills` | `skills/find-skills` | 帮助检索并安装开放生态中的 Agent Skills |
 
-### 3. 运维部署与工程治理（`--group devops`，7 个）
+### 3. 运维部署与工程治理（`--group devops`，8 个）
 
 | 技能名称 | 路径 | 功能说明 |
 | :--- | :--- | :--- |
+| `token-saver` | `skills/token-saver` | **模型无关自动省费与无损会话交接插件**：免代理、零依赖、不影响输入/输出/KV 缓存；内置 5 个生命周期 Hook（死循环熔断、短期重复读拦截含二次放行、大输出防护、KV 缓存骤降监测、高水位自动保鲜交接与新会话条件接力）及跨项目 `status --all` / `report` 调优报告 |
 | `codebase-dead-file-audit` | `skills/codebase-dead-file-audit` | 代码库无用/死文件审计，并通过构建与测试闭环验证存废 |
 | `docker-bind-mount-migration` | `skills/docker-bind-mount-migration` | 运行中容器 bind mount 数据目录的零丢失、保权限安全迁移 |
 | `docker-deploy-standard` | `skills/docker-deploy-standard` | **标准化容器部署与 CI/CD 交付模板**：内置/外接库双模式 Compose、`init.sh`、宿主机 `./data/` 持久化、Nginx 反代、Schema 迁移与 Tag 发布流水线 |
@@ -292,7 +297,55 @@ npx skills add mtl-123/ai-skills --skill docker-deploy-standard
 
 ---
 
-## 六、后续维护与新增技能规范
+## 六、`token-saver` 自动省费插件安装、验证与跨项目调优
+
+> 完整图文与全参数手册（含流程图、时序图、24 项配置表与离线安装指南）见：[skills/token-saver/docs/Token-Saver-使用说明文档.marxico.md](skills/token-saver/docs/Token-Saver-使用说明文档.marxico.md)。
+
+### 1. 单独安装（装完即自动运行，无需手动调用）
+
+```bash
+# Antigravity（推荐 · 自动安装 plugin.json + 5 个生命周期 hooks.json + 常驻规则）
+./install.sh --target antigravity --skill token-saver
+
+# Claude Code（自动写入 ~/.claude/settings.json 生命周期 Hook + CLAUDE.md 规则）
+./install.sh --target claude --skill token-saver
+
+# Cursor / Codex / 全端一键安装
+./install.sh --target cursor --skill token-saver
+./install.sh --target all --skill token-saver
+
+# 仅安装到指定项目（提交到 Git 供全团队生效）
+./install.sh --target antigravity --scope project --project /path/to/your-repo --skill token-saver
+```
+
+### 2. 核心原则与自动机制
+
+- **四条零损耗红线**：不限制任何模型、不改写用户输入、不限制模型输出、不破坏 KV 缓存前缀（所有用户提醒均使用 `systemMessage: ""`，模型 0 额外输入）。
+- **自动执行 5 件事**：
+  1. **新会话启动回执 & 条件接力**（`SessionStart`）：自动显示启用横幅；若有未消费的 `.token-saver/handoff.md`，仅在续接场景参考，新开无关任务完全忽略；
+  2. **真实硬拦截**（`PreToolUse`）：非轮询失败死循环第 3 次自动熔断（改码或执行任意不同成功命令即解除）、近 12 步未改动文件重复读拦截（模型坚持二次自动放行）、裸 `cat >50KB` 与无界 `git log` 拦截；
+  3. **零干扰实时观测**（`PreInvocation`）：基于真实 `transcript.jsonl` 精确读取 `input + cache_read` 上下文、监测 KV 缓存骤降（<30%）与 >200k 长上下文空转连击；
+  4. **高水位自动保鲜交接**（`Stop`）：超过 180 步或 190k tokens 自动兜底 1 次写入 `.token-saver/handoff.md`（继续跑 +40 步自动刷新），并按新会话真实上下文差值核算节省的百万级 Tokens；
+  5. **生产级并发与无污染**：`fcntl.flock` 文件锁 + PID 原子写（通过 8 路并发压测），自动写入本地 `.git/info/exclude` 不脏 `git status`，日志自动轮转不胀盘。
+
+### 3. 查看实时证明与跨项目实战调优报告
+
+```bash
+ENGINE=~/.gemini/config/plugins/token-saver/skills/token-saver/scripts/engine.py
+
+# 查看当前项目实时水位、缓存命中率与省量
+python3 "$ENGINE" status .
+
+# 在任意目录查看本机全部已保护项目的全局看板
+python3 "$ENGINE" status --all
+
+# 查看近 30 天跨项目实战统计、规则误报（绕过率）体检与数据驱动调优建议
+python3 "$ENGINE" report --days 30
+```
+
+---
+
+## 七、后续维护与新增技能规范
 
 新增技能时，只需：
 1. 在 `skills/<new-skill-name>/` 下创建 `SKILL.md`（包含 `name` 与 `description` YAML frontmatter），附属脚本/资源放同级 `scripts/`、`assets/`、`references/`。

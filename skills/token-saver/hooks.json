@@ -1,0 +1,50 @@
+{
+  "token-saver": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 \"${PLUGIN_ROOT:-.}/skills/token-saver/scripts/engine.py\"",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 \"${PLUGIN_ROOT:-.}/skills/token-saver/scripts/engine.py\"",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT:-.}/skills/token-saver/scripts/engine.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT:-.}/skills/token-saver/scripts/engine.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 \"${PLUGIN_ROOT:-.}/skills/token-saver/scripts/engine.py\"",
+        "timeout": 5
+      }
+    ]
+  }
+}

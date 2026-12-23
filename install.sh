@@ -8,6 +8,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILLS_DIR="${SCRIPT_DIR}/skills"
 RULE_SRC="${SCRIPT_DIR}/AGENTS.md"
 CURSOR_RULE_SRC="${SCRIPT_DIR}/.cursor/rules/marxico-markdown.mdc"
+TOKEN_SAVER_RULE_SRC="${SCRIPT_DIR}/skills/token-saver/rules/AGENTS.md"
+TOKEN_SAVER_CURSOR_RULE_SRC="${SCRIPT_DIR}/.cursor/rules/token-saver.mdc"
+TOKEN_SAVER_HOOKS_SRC="${SCRIPT_DIR}/skills/token-saver/hooks.json"
 
 TARGET=""
 SCOPE="global"
@@ -20,6 +23,8 @@ LIST_ONLY=0
 
 MARKER_START="<!-- marxico-markdown:start -->"
 MARKER_END="<!-- marxico-markdown:end -->"
+TS_MARKER_START="<!-- token-saver:start -->"
+TS_MARKER_END="<!-- token-saver:end -->"
 
 usage() {
   cat <<'EOF'
@@ -56,7 +61,7 @@ group_skills() {
       echo "archify agent-reach find-skills"
       ;;
     devops)
-      echo "codebase-dead-file-audit docker-bind-mount-migration docker-deploy-standard docker-release-verify legacy-test-suite-revival remote-code-sync remote-host-recon"
+      echo "codebase-dead-file-audit docker-bind-mount-migration docker-deploy-standard docker-release-verify legacy-test-suite-revival remote-code-sync remote-host-recon token-saver"
       ;;
     frontend)
       echo "deploy-to-vercel vercel-cli-with-tokens vercel-composition-patterns vercel-optimize vercel-react-best-practices vercel-react-native-skills vercel-react-view-transitions web-design-guidelines"
@@ -177,6 +182,7 @@ if [[ "${#SELECTED_SKILLS[@]}" -eq 0 ]]; then
 fi
 
 HAS_MARXICO=0
+HAS_TOKEN_SAVER=0
 for s in "${SELECTED_SKILLS[@]}"; do
   if [[ ! -f "${SKILLS_DIR}/${s}/SKILL.md" ]]; then
     echo "Error: skill '${s}' not found under ${SKILLS_DIR}/" >&2
@@ -184,6 +190,9 @@ for s in "${SELECTED_SKILLS[@]}"; do
   fi
   if [[ "${s}" == "marxico-markdown" ]]; then
     HAS_MARXICO=1
+  fi
+  if [[ "${s}" == "token-saver" ]]; then
+    HAS_TOKEN_SAVER=1
   fi
 done
 
@@ -242,12 +251,14 @@ upsert_managed_block() {
 
 remove_managed_block() {
   local file="$1"
+  local m_start="${2:-${MARKER_START}}"
+  local m_end="${3:-${MARKER_END}}"
   [[ -f "${file}" ]] || return 0
-  grep -Fq "${MARKER_START}" "${file}" || return 0
+  grep -Fq "${m_start}" "${file}" || return 0
 
   local tmp_out
   tmp_out="$(mktemp)"
-  awk -v start="${MARKER_START}" -v end="${MARKER_END}" '
+  awk -v start="${m_start}" -v end="${m_end}" '
     $0 == start { in_block = 1; next }
     $0 == end { in_block = 0; next }
     !in_block { print }
@@ -260,10 +271,111 @@ remove_managed_block() {
   fi
 }
 
+upsert_token_saver_block() {
+  local file="$1"
+  [[ -f "${TOKEN_SAVER_RULE_SRC}" ]] || return 0
+  mkdir -p "$(dirname "${file}")"
+
+  local tmp_block tmp_out
+  tmp_block="$(mktemp)"
+  tmp_out="$(mktemp)"
+
+  {
+    echo "${TS_MARKER_START}"
+    awk 'NR==1 && $0=="---" { in_fm=1; next } in_fm && $0=="---" { in_fm=0; next } !in_fm { print }' "${TOKEN_SAVER_RULE_SRC}"
+    echo "${TS_MARKER_END}"
+  } > "${tmp_block}"
+
+  if [[ ! -f "${file}" ]]; then
+    cp "${tmp_block}" "${file}"
+  elif grep -Fq "${TS_MARKER_START}" "${file}"; then
+    awk -v start="${TS_MARKER_START}" -v end="${TS_MARKER_END}" -v block_file="${tmp_block}" '
+      $0 == start {
+        while ((getline line < block_file) > 0) print line
+        close(block_file)
+        in_block = 1
+        next
+      }
+      $0 == end { in_block = 0; next }
+      !in_block { print }
+    ' "${file}" > "${tmp_out}"
+    mv "${tmp_out}" "${file}"
+  else
+    cp "${file}" "${tmp_out}"
+    if [[ -s "${tmp_out}" ]]; then
+      printf '\n' >> "${tmp_out}"
+    fi
+    cat "${tmp_block}" >> "${tmp_out}"
+    mv "${tmp_out}" "${file}"
+  fi
+
+  rm -f "${tmp_block}" "${tmp_out}"
+}
+
+manage_claude_token_saver_hooks() {
+  local settings_file="$1"
+  local engine_cmd="$2"
+  local mode="$3" # install | uninstall
+  command -v python3 >/dev/null 2>&1 || return 0
+  mkdir -p "$(dirname "${settings_file}")"
+  python3 - "${settings_file}" "${engine_cmd}" "${mode}" <<'PY'
+import json, sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+cmd = sys.argv[2]
+mode = sys.argv[3]
+data = {}
+if path.is_file():
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            data = {}
+    except Exception:
+        data = {}
+
+hooks = data.setdefault("hooks", {})
+if mode == "uninstall":
+    for ev in list(hooks.keys()):
+        arr = hooks[ev]
+        if isinstance(arr, list):
+            hooks[ev] = [
+                item for item in arr
+                if not any("token-saver/scripts/engine.py" in str(h.get("command", "")) for h in item.get("hooks", []))
+            ]
+            if not hooks[ev]:
+                del hooks[ev]
+    if not hooks:
+        data.pop("hooks", None)
+    if data:
+        path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+else:
+    def ensure_hook(event, matcher=None):
+        arr = hooks.setdefault(event, [])
+        for item in arr:
+            for h in item.get("hooks", []):
+                if h.get("command") == cmd:
+                    return
+        entry = {"hooks": [{"type": "command", "command": cmd, "timeout": 5}]}
+        if matcher is not None:
+            entry["matcher"] = matcher
+        arr.append(entry)
+
+    ensure_hook("SessionStart")
+    ensure_hook("UserPromptSubmit")
+    ensure_hook("PreToolUse", "*")
+    ensure_hook("PostToolUse", "*")
+    ensure_hook("Stop")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+PY
+}
+
 install_antigravity() {
   local plugin_name="ai-skills"
   if [[ "${#SELECTED_SKILLS[@]}" -eq 1 && "${SELECTED_SKILLS[0]}" == "marxico-markdown" ]]; then
     plugin_name="marxico-markdown"
+  elif [[ "${#SELECTED_SKILLS[@]}" -eq 1 && "${SELECTED_SKILLS[0]}" == "token-saver" ]]; then
+    plugin_name="token-saver"
   fi
 
   local dst
@@ -301,6 +413,21 @@ install_antigravity() {
   ]
 }
 EOF
+  elif [[ "${plugin_name}" == "token-saver" ]]; then
+    cat > "${dst}/plugin.json" <<'EOF'
+{
+  "name": "token-saver",
+  "displayName": "Token-Saver 自动省费与无损交接",
+  "description": "模型无关、免代理、零效果损耗的自动省费插件：内置 5 个生命周期 Hook（死循环熔断、短期重复读拦截、大输出防护、KV 缓存骤降监测、高水位自动保鲜交接与新会话条件接力）及跨项目数据调优报告。",
+  "version": "1.0.0",
+  "logo": "assets/logo.svg",
+  "homepage": "https://github.com/mtl-123/ai-skills",
+  "suggestedPrompts": [
+    "查看当前项目及全机 Token-Saver 省费状态与近 30 天跨项目调优报告",
+    "为当前会话生成结构化交接文件 .token-saver/handoff.md"
+  ]
+}
+EOF
   else
     cp "${SCRIPT_DIR}/plugin.json" "${dst}/plugin.json"
   fi
@@ -308,6 +435,20 @@ EOF
   if [[ "${HAS_MARXICO}" -eq 1 && "${NO_RULES}" -eq 0 ]]; then
     mkdir -p "${dst}/rules"
     cp "${SCRIPT_DIR}/rules/AGENTS.md" "${dst}/rules/AGENTS.md"
+  fi
+
+  if [[ "${HAS_TOKEN_SAVER}" -eq 1 ]]; then
+    if [[ -f "${TOKEN_SAVER_HOOKS_SRC}" ]]; then
+      cp "${TOKEN_SAVER_HOOKS_SRC}" "${dst}/hooks.json"
+    fi
+    if [[ "${NO_RULES}" -eq 0 && -f "${TOKEN_SAVER_RULE_SRC}" ]]; then
+      mkdir -p "${dst}/rules"
+      if [[ -f "${dst}/rules/AGENTS.md" ]]; then
+        upsert_token_saver_block "${dst}/rules/AGENTS.md"
+      else
+        cp "${TOKEN_SAVER_RULE_SRC}" "${dst}/rules/AGENTS.md"
+      fi
+    fi
   fi
 
   for s in "${SELECTED_SKILLS[@]}"; do
@@ -328,7 +469,10 @@ install_skill_set() {
       rm -rf "${skills_base}/${s}"
     done
     if [[ "${HAS_MARXICO}" -eq 1 && -n "${rule_file}" ]]; then
-      remove_managed_block "${rule_file}"
+      remove_managed_block "${rule_file}" "${MARKER_START}" "${MARKER_END}"
+    fi
+    if [[ "${HAS_TOKEN_SAVER}" -eq 1 && -n "${rule_file}" ]]; then
+      remove_managed_block "${rule_file}" "${TS_MARKER_START}" "${TS_MARKER_END}"
     fi
     echo "[${label}] Removed ${#SELECTED_SKILLS[@]} skill(s) from ${skills_base}"
     return
@@ -339,9 +483,18 @@ install_skill_set() {
     copy_dir_clean "${SKILLS_DIR}/${s}" "${skills_base}/${s}"
   done
 
+  local rule_notes=()
   if [[ "${HAS_MARXICO}" -eq 1 && "${NO_RULES}" -eq 0 && -n "${rule_file}" ]]; then
     upsert_managed_block "${rule_file}" "${skill_hint}"
-    echo "[${label}] Installed ${#SELECTED_SKILLS[@]} skill(s) to ${skills_base} + auto-route rule in ${rule_file}"
+    rule_notes+=("marxico")
+  fi
+  if [[ "${HAS_TOKEN_SAVER}" -eq 1 && "${NO_RULES}" -eq 0 && -n "${rule_file}" ]]; then
+    upsert_token_saver_block "${rule_file}"
+    rule_notes+=("token-saver")
+  fi
+
+  if [[ "${#rule_notes[@]}" -gt 0 ]]; then
+    echo "[${label}] Installed ${#SELECTED_SKILLS[@]} skill(s) to ${skills_base} + rules (${rule_notes[*]}) in ${rule_file}"
   else
     echo "[${label}] Installed ${#SELECTED_SKILLS[@]} skill(s) to ${skills_base}"
   fi
@@ -356,21 +509,36 @@ install_codex() {
 }
 
 install_claude() {
+  local settings_file engine_cmd
   if [[ "${SCOPE}" == "global" ]]; then
     install_skill_set "claude" "${HOME}/.claude/skills" "${HOME}/.claude/CLAUDE.md" "~/.claude/skills/marxico-markdown/SKILL.md"
+    settings_file="${HOME}/.claude/settings.json"
+    engine_cmd="python3 ${HOME}/.claude/skills/token-saver/scripts/engine.py"
   else
     install_skill_set "claude" "${PROJECT_DIR}/.claude/skills" "${PROJECT_DIR}/CLAUDE.md" ".claude/skills/marxico-markdown/SKILL.md"
+    settings_file="${PROJECT_DIR}/.claude/settings.json"
+    engine_cmd="python3 ./.claude/skills/token-saver/scripts/engine.py"
+  fi
+  if [[ "${HAS_TOKEN_SAVER}" -eq 1 && "${NO_RULES}" -eq 0 ]]; then
+    if [[ "${UNINSTALL}" -eq 1 ]]; then
+      manage_claude_token_saver_hooks "${settings_file}" "${engine_cmd}" "uninstall"
+    else
+      manage_claude_token_saver_hooks "${settings_file}" "${engine_cmd}" "install"
+      echo "[claude] Configured Token-Saver lifecycle hooks in ${settings_file}"
+    fi
   fi
 }
 
 install_cursor() {
-  local skills_base rule_dst
+  local skills_base rule_dst ts_rule_dst
   if [[ "${SCOPE}" == "global" ]]; then
     skills_base="${HOME}/.cursor/skills"
     rule_dst="${HOME}/.cursor/rules/marxico-markdown.mdc"
+    ts_rule_dst="${HOME}/.cursor/rules/token-saver.mdc"
   else
     skills_base="${PROJECT_DIR}/.cursor/skills"
     rule_dst="${PROJECT_DIR}/.cursor/rules/marxico-markdown.mdc"
+    ts_rule_dst="${PROJECT_DIR}/.cursor/rules/token-saver.mdc"
   fi
 
   if [[ "${UNINSTALL}" -eq 1 ]]; then
@@ -379,6 +547,9 @@ install_cursor() {
     done
     if [[ "${HAS_MARXICO}" -eq 1 ]]; then
       rm -f "${rule_dst}"
+    fi
+    if [[ "${HAS_TOKEN_SAVER}" -eq 1 ]]; then
+      rm -f "${ts_rule_dst}"
     fi
     echo "[cursor] Removed ${#SELECTED_SKILLS[@]} skill(s) from ${skills_base}"
     return
@@ -393,7 +564,13 @@ install_cursor() {
     mkdir -p "$(dirname "${rule_dst}")"
     cp "${CURSOR_RULE_SRC}" "${rule_dst}"
     echo "[cursor] Installed ${#SELECTED_SKILLS[@]} skill(s) to ${skills_base} + alwaysApply rule ${rule_dst}"
-  else
+  fi
+  if [[ "${HAS_TOKEN_SAVER}" -eq 1 && "${NO_RULES}" -eq 0 && -f "${TOKEN_SAVER_CURSOR_RULE_SRC}" ]]; then
+    mkdir -p "$(dirname "${ts_rule_dst}")"
+    cp "${TOKEN_SAVER_CURSOR_RULE_SRC}" "${ts_rule_dst}"
+    echo "[cursor] Installed Token-Saver alwaysApply rule ${ts_rule_dst}"
+  fi
+  if [[ "${HAS_MARXICO}" -eq 0 && "${HAS_TOKEN_SAVER}" -eq 0 ]] || [[ "${NO_RULES}" -eq 1 ]]; then
     echo "[cursor] Installed ${#SELECTED_SKILLS[@]} skill(s) to ${skills_base}"
   fi
 }
