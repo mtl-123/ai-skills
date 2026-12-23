@@ -5,9 +5,9 @@
   "path_key": "skills/marxico-markdown",
   "enabled": true,
   "tags": [
+    "evernote",
     "markdown",
-    "marxico",
-    "evernote"
+    "marxico"
   ],
   "source": {
     "type": "local",
