@@ -593,6 +593,8 @@ def _update_global_status(
         "context_bombs_blocked": int(sess.get("context_bombs_blocked", 0)),
         "cache_drops_detected": int(sess.get("cache_drops_detected", 0)),
         "idle_steps_detected": int(sess.get("idle_steps_detected", 0)),
+        "model_switch_count": int(sess.get("model_switch_count", 0)),
+        "model_switch_tokens_at_risk": int(sess.get("model_switch_tokens_at_risk", 0)),
         "handoffs_triggered": int(sess.get("handoffs_triggered", 0)),
         "handoff_tokens_saved": int(sess.get("handoff_tokens_saved", 0)),
         "high_ctx_explore_calls": int(sess.get("high_ctx_explore_calls", 0)),
@@ -609,6 +611,8 @@ def _update_global_status(
         "context_bombs_blocked",
         "cache_drops_detected",
         "idle_steps_detected",
+        "model_switch_count",
+        "model_switch_tokens_at_risk",
         "handoffs_triggered",
         "handoff_tokens_saved",
         "estimated_tokens_saved",
@@ -727,7 +731,12 @@ def _handle_hook_locked(
     sess: dict[str, Any] = all_state.get(session_id) or {
         "created_at": time.time(),
         "initial_model": "",
+        "active_model": "",
         "last_model": "",
+        "model_history": [],
+        "model_switch_count": 0,
+        "model_switch_tokens_at_risk": 0,
+        "pending_model_switch": None,
         "steps": 0,
         "est_tokens": 0,
         "cached_tokens": 0,
@@ -765,11 +774,8 @@ def _handle_hook_locked(
         "stop_handoff_forced": False,
     }
 
+    prev_active_model = str(sess.get("active_model") or sess.get("last_model") or "")
     model_name = str(payload.get("modelName") or payload.get("model") or "").strip()
-    if model_name and model_name.lower() != "auto":
-        if not sess.get("initial_model"):
-            sess["initial_model"] = model_name
-        sess["last_model"] = model_name
 
     transcript_path = str(
         payload.get("transcriptPath") or payload.get("transcript_path") or ""
@@ -792,14 +798,72 @@ def _handle_hook_locked(
         sess["last_output_tokens"] = last_out_tokens
         if event_name not in ("PreInvocation", "UserPromptSubmit"):
             sess["peak_tokens"] = max(int(sess.get("peak_tokens", 0)), est_tokens)
-    if not tr_unchanged and tr_model and (not model_name or model_name.lower() == "auto"):
-        model_name = tr_model
-        if not sess.get("initial_model"):
-            sess["initial_model"] = model_name
-        sess["last_model"] = model_name
+
+    effective_model = model_name if (model_name and model_name.lower() != "auto") else ""
+    if not effective_model and not tr_unchanged and tr_model:
+        effective_model = tr_model
+
     step_hint = int(payload.get("initialNumSteps") or payload.get("stepIdx") or 0)
     if step_hint > sess.get("steps", 0):
         sess["steps"] = step_hint
+
+    # Detect ANY model transition (A->B, B->A ping-pong, A->B->C->D N-switches!).
+    if effective_model:
+        if not sess.get("initial_model"):
+            sess["initial_model"] = effective_model
+        history: list[str] = list(sess.get("model_history") or [])
+        if not history:
+            history = [prev_active_model] if prev_active_model else [effective_model]
+        if prev_active_model and effective_model != prev_active_model:
+            cur_steps = int(sess.get("steps", 0))
+            cur_tokens = int(sess.get("est_tokens", 0))
+            history.append(effective_model)
+            sess["model_history"] = history[-10:]
+            if (
+                cur_steps >= int(cfg.get("model_switch_min_steps", 15))
+                or cur_tokens >= int(cfg.get("model_switch_min_tokens", 60000))
+            ):
+                sess["model_switch_count"] = int(sess.get("model_switch_count", 0)) + 1
+                sess["model_switch_tokens_at_risk"] = (
+                    int(sess.get("model_switch_tokens_at_risk", 0)) + cur_tokens
+                )
+                sess["pending_model_switch"] = {
+                    "from": prev_active_model,
+                    "to": effective_model,
+                    "count": int(sess["model_switch_count"]),
+                    "steps": cur_steps,
+                    "tokens": cur_tokens,
+                    "path": " → ".join(sess["model_history"][-5:]),
+                    "at_risk_total": int(sess["model_switch_tokens_at_risk"]),
+                }
+                _append_activity(
+                    rt_dir,
+                    session_id,
+                    "MODEL_SWITCH",
+                    (
+                        f"#{sess['model_switch_count']} {prev_active_model} -> {effective_model} "
+                        f"at steps={cur_steps} tokens={cur_tokens}"
+                    ),
+                )
+                _append_telemetry(
+                    rt_dir,
+                    workspace,
+                    session_id,
+                    "intervention",
+                    {
+                        "rule": "model_switch_detected",
+                        "from_model": prev_active_model,
+                        "to_model": effective_model,
+                        "switch_count": int(sess["model_switch_count"]),
+                        "context_tokens": cur_tokens,
+                        "estimated_tokens_saved": 0,
+                    },
+                )
+        else:
+            sess["model_history"] = history[-10:]
+        sess["active_model"] = effective_model
+        sess["last_model"] = effective_model
+        model_name = effective_model
 
     # Evaluate exact per-step cache-hit drop and >200k idle streak ONCE per new usage step.
     if est_tokens > 0 and usage_step_idx > int(sess.get("last_usage_step_seen", -1)):
@@ -1312,60 +1376,60 @@ def _handle_hook_locked(
         user_lines: list[str] = list(pending_banners)
         sys_directives: list[str] = []
 
-        # 4a. Mid-session model switch KV-cache protection (user-only banner, 0 model tokens!).
-        init_m = str(sess.get("initial_model") or "")
-        if (
-            init_m
-            and model_name
-            and model_name.lower() != "auto"
-            and model_name != init_m
-            and (
-                steps >= int(cfg.get("model_switch_min_steps", 15))
-                or tokens >= int(cfg.get("model_switch_min_tokens", 60000))
-            )
-            and f"switch:{model_name}" not in fired
-        ):
-            new_buckets.append(f"switch:{model_name}")
-            user_lines.append(
-                f"⚠️ **缓存保护提醒**：检测到中途切换模型（`{init_m}` → `{model_name}`，当前 {steps} 步 / ~{tokens // 1000}k tokens），"
-                "大上下文换模型会击穿 KV 缓存前缀。建议先写 `.token-saver/handoff.md` 再开新会话切换。"
-            )
-            _append_activity(
-                rt_dir, session_id, "MODEL_SWITCH", f"{init_m} -> {model_name} at {steps} steps"
-            )
-            _append_telemetry(
-                rt_dir,
-                workspace,
-                session_id,
-                "intervention",
-                {
-                    "rule": "model_switch_detected",
-                    "from_model": init_m,
-                    "to_model": model_name,
-                    "context_tokens": tokens,
-                    "estimated_tokens_saved": 0,
-                },
-            )
-
-        # 4b. Epoch thresholds: user-only switch hint if handoff already ready;
-        #     auto-refresh if stale by +40 steps.
+        # 4a + 4b. Context-aware, deduplicated Model-Switch + Epoch banners (0 model tokens!).
         step_cp = int(cfg.get("step_checkpoint", 100))
         step_hard = int(cfg.get("step_hard_split", 180))
         tok_cp = int(cfg.get("context_checkpoint_tokens", 140000))
         tok_hard = int(cfg.get("context_hard_split_tokens", 190000))
-
         has_fresh_handoff = _is_handoff_fresh_for_session(rt_dir, sess, cfg)
+
+        pending_sw = sess.get("pending_model_switch")
+        sess["pending_model_switch"] = None
+        emitted_switch_banner = False
+
+        if isinstance(pending_sw, dict):
+            emitted_switch_banner = True
+            sw_from = str(pending_sw.get("from") or "")
+            sw_to = str(pending_sw.get("to") or "")
+            sw_count = int(pending_sw.get("count") or 1)
+            sw_tokens = int(pending_sw.get("tokens") or tokens)
+            sw_steps = int(pending_sw.get("steps") or steps)
+            sw_path = str(pending_sw.get("path") or f"{sw_from} → {sw_to}")
+            at_risk = int(pending_sw.get("at_risk_total") or sw_tokens)
+            est_20_m = max(0, sw_tokens - 5000) * 20 / 1_000_000.0
+
+            if has_fresh_handoff:
+                action_hint = (
+                    f"已备好 `.token-saver/handoff.md`，直接「新建对话」再选目标模型即可自动接力"
+                    f"（后续 20 步预计直省 ~{est_20_m:.1f}M tokens，且不损效果）。"
+                )
+            else:
+                action_hint = (
+                    "本轮结束后将自动保存 `.token-saver/handoff.md`，建议新开对话再选目标模型以保缓存。"
+                )
+
+            if sw_count >= 2:
+                user_lines.append(
+                    f"🚨 **频繁切换模型告警（第 {sw_count} 次：`{sw_path}`）**：当前 {sw_steps} 步 / ~{sw_tokens // 1000}k tokens，"
+                    f"累计约 ~{at_risk // 1000}k 上下文面临 KV 缓存重算风险。{action_hint}"
+                )
+            else:
+                user_lines.append(
+                    f"⚠️ **缓存保护提醒**：检测到中途切换模型（`{sw_from}` → `{sw_to}`，当前 {sw_steps} 步 / ~{sw_tokens // 1000}k tokens），"
+                    f"大上下文换模型会击穿 KV 缓存前缀。{action_hint}"
+                )
+
         hard_bucket = f"epoch_hard_{steps // 30}"
 
         if (steps >= step_hard or tokens >= tok_hard) and has_fresh_handoff:
-            # Handoff already fresh! Show purely user-facing reminder (0 tokens to model!).
+            # Skip overlapping nudge if switch banner already gave the exact handoff advice!
             nudge_bucket = f"ready_nudge_{steps // 20}"
-            if nudge_bucket not in fired:
+            if not emitted_switch_banner and nudge_bucket not in fired:
                 new_buckets.append(nudge_bucket)
-                est_20 = max(0, (tokens - 5000)) * 20
+                est_20_m = max(0, (tokens - 5000)) * 20 / 1_000_000.0
                 user_lines.append(
                     f"💡 **Token-Saver 切换提醒**：本会话已达 {steps} 步 / ~{tokens // 1000}k tokens，且已备好 `.token-saver/handoff.md`。"
-                    f"若开始新任务，新开会话即可自动接力（后续 20 步预计直省 ~{est_20 // 1_000_000:.1f}M tokens，且不损效果）。"
+                    f"若开始新任务，新开会话即可自动接力（后续 20 步预计直省 ~{est_20_m:.1f}M tokens，且不损效果）。"
                 )
         elif (steps >= step_hard or tokens >= tok_hard) and not has_fresh_handoff and (
             "epoch_hard" not in fired or hard_bucket not in fired
@@ -1373,10 +1437,11 @@ def _handle_hook_locked(
             new_buckets.extend(["epoch_hard", hard_bucket])
             sess["handoffs_triggered"] = int(sess.get("handoffs_triggered", 0)) + 1
             sess["stop_handoff_forced"] = False
-            user_lines.append(
-                f"✂️ **Token-Saver 阶段收口**：已达 {steps} 步 / ~{tokens // 1000}k tokens。"
-                "本轮结束后将自动保存/刷新 `.token-saver/handoff.md`（不打断当前推理，新开会话自动接力）。"
-            )
+            if not emitted_switch_banner:
+                user_lines.append(
+                    f"✂️ **Token-Saver 阶段收口**：已达 {steps} 步 / ~{tokens // 1000}k tokens。"
+                    "本轮结束后将自动保存/刷新 `.token-saver/handoff.md`（不打断当前推理，新开会话自动接力）。"
+                )
             _append_activity(rt_dir, session_id, "EPOCH_HARD", f"steps={steps} est_tokens={tokens}")
         elif (
             (steps >= step_cp or tokens >= tok_cp)
@@ -1385,10 +1450,11 @@ def _handle_hook_locked(
         ):
             new_buckets.append("epoch_soft")
             sess["handoffs_triggered"] = int(sess.get("handoffs_triggered", 0)) + 1
-            user_lines.append(
-                f"📌 **Token-Saver 水位提示**：当前 {steps} 步 / ~{tokens // 1000}k tokens。"
-                "当前阶段完成后可随时 `/compact` 或新开会话保持轻装（本提示仅对您可见，不占用模型输入）。"
-            )
+            if not emitted_switch_banner:
+                user_lines.append(
+                    f"📌 **Token-Saver 水位提示**：当前 {steps} 步 / ~{tokens // 1000}k tokens。"
+                    "当前阶段完成后可随时 `/compact` 或新开会话保持轻装（本提示仅对您可见，不占用模型输入）。"
+                )
             _append_activity(rt_dir, session_id, "EPOCH_SOFT", f"steps={steps} est_tokens={tokens}")
 
         sess["fired_buckets"] = sorted(set(fired + new_buckets))
@@ -1480,11 +1546,17 @@ def _handle_hook_locked(
         if written_step > 0 and (steps - written_step) >= refresh_gap:
             sess["stop_handoff_forced"] = False
 
+        sw_count_now = int(sess.get("model_switch_count", 0))
+        should_enforce_handoff = (
+            (steps >= step_hard or tokens >= tok_hard)
+            or (sw_count_now >= 2 and tokens >= int(cfg.get("model_switch_min_tokens", 60000)))
+        )
+
         if (
             is_antigravity
             and not cont_active
             and term_reason in ("NO_TOOL_CALL", "")
-            and (steps >= step_hard or tokens >= tok_hard)
+            and should_enforce_handoff
             and not has_fresh_handoff
             and not bool(sess.get("stop_handoff_forced"))
         ):
@@ -1600,6 +1672,10 @@ def cmd_status(workspace: Path, show_all: bool = False) -> int:
     )
     print(f"自动拦截大输出炸弹  : {t.get('context_bombs_blocked', 0)}")
     print(f"KV 缓存骤降告警     : {t.get('cache_drops_detected', 0)}")
+    print(
+        f"中途切换模型次数    : {t.get('model_switch_count', 0)} "
+        f"(缓存重算风险: ~{int(t.get('model_switch_tokens_at_risk', 0)):,} tokens)"
+    )
     print(f">200k 空转步数检测  : {t.get('idle_steps_detected', 0)}")
     print(f"触发自动交接次数    : {t.get('handoffs_triggered', 0)}")
     print(f"无感交接节省 Tokens : ~{int(t.get('handoff_tokens_saved', 0)):,}")
@@ -1731,6 +1807,11 @@ def build_telemetry_report(days: int = 30) -> dict[str, Any]:
                 f"历史切换新会话的平均水位高达 ~{avg_switch // 1000}k tokens："
                 "建议将 `context_hard_split_tokens` 从 190000 调低至 160000，更早触发自动交接可多省 20%+。"
             )
+    if rule_counts.get("model_switch_detected", 0) >= 2:
+        recommendations.append(
+            f"检测到 {rule_counts['model_switch_detected']} 次大上下文中途切换模型（含来回切/多模型切换）："
+            "每次切模型都会击穿 KV 缓存前缀；建议换模型前先新开对话自动接力 `.token-saver/handoff.md`。"
+        )
     if rule_counts.get("idle_streak_detected", 0) > 0:
         recommendations.append(
             f"共捕捉到 {rule_counts['idle_streak_detected']} 次 >200k 长上下文连续空转："

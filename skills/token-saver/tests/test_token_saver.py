@@ -217,10 +217,11 @@ class TestTokenSaverEndToEnd(unittest.TestCase):
             }
         )
         msg = inv["injectSteps"][0]["systemMessage"]
-        # PreInvocation keeps systemMessage empty (0 distraction to model) and shows user banners only!
+        # PreInvocation keeps systemMessage empty (0 distraction to model) and merges switch+handoff into 1 banner!
         self.assertEqual(msg["systemMessage"], "")
         self.assertIn("缓存保护提醒", msg["metadata"]["user_markdown"])
-        self.assertIn("阶段收口", msg["metadata"]["user_markdown"])
+        self.assertIn("handoff.md", msg["metadata"]["user_markdown"])
+        self.assertEqual(len(msg["metadata"]["user_markdown"].splitlines()), 1)
 
         # 2. Stop hook enforces writing .token-saver/handoff.md ONCE when missing at hard epoch!
         stop_enforce = self._run_hook(
@@ -520,6 +521,147 @@ class TestTokenSaverEndToEnd(unittest.TestCase):
             }
         )
         self.assertLessEqual(len(act_log.read_text(encoding="utf-8").splitlines()), 1505)
+
+    def test_n_model_switches_ping_pong_dedup_and_stop_handoff(self) -> None:
+        # Part A: Single switch at 373k WITH fresh handoff.md -> single merged non-contradictory banner + ~7.4M!
+        tr_big = self.project / "tr_373k.jsonl"
+        tr_big.write_text(
+            json.dumps(
+                {
+                    "step_index": 924,
+                    "type": "PLANNER_RESPONSE",
+                    "model": "gemini-4-neon-high",
+                    "input_tokens": 3448,
+                    "cache_read_tokens": 370000,
+                    "output_tokens": 600,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self._run_hook(
+            {
+                "conversationId": "conv-dedup",
+                "hookEventName": "SessionStart",
+                "workspacePaths": [str(self.project)],
+                "modelName": "gemini-4-neon-high",
+            }
+        )
+        (self.project / ".token-saver" / "handoff.md").write_text("# Ready Handoff\n", encoding="utf-8")
+        inv_dedup = self._run_hook(
+            {
+                "conversationId": "conv-dedup",
+                "hookEventName": "PreInvocation",
+                "workspacePaths": [str(self.project)],
+                "invocationNum": 0,
+                "initialNumSteps": 924,
+                "transcriptPath": str(tr_big),
+                "modelName": "gemini-4-hydrogen-high",
+            }
+        )
+        um = inv_dedup["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+        self.assertEqual(inv_dedup["injectSteps"][0]["systemMessage"]["systemMessage"], "")
+        # Exactly 1 merged banner line — no duplicate "切换提醒" and no contradictory "先写 handoff.md"!
+        self.assertEqual(len(um.splitlines()), 1)
+        self.assertIn("已备好 `.token-saver/handoff.md`", um)
+        self.assertNotIn("💡 **Token-Saver 切换提醒**", um)
+        self.assertIn("~7.4M", um)
+
+        # Part B: N-model ping-pong switching (A -> B -> A -> C -> B) at 90k tokens (<190k hard split).
+        (self.project / ".token-saver" / "handoff.md").unlink()
+        tr_mid = self.project / "tr_90k.jsonl"
+        tr_mid.write_text(
+            json.dumps(
+                {
+                    "step_index": 40,
+                    "type": "PLANNER_RESPONSE",
+                    "model": "model-A",
+                    "input_tokens": 5000,
+                    "cache_read_tokens": 85000,
+                    "output_tokens": 500,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self._run_hook(
+            {
+                "conversationId": "conv-pingpong",
+                "hookEventName": "SessionStart",
+                "workspacePaths": [str(self.project)],
+                "modelName": "model-A",
+            }
+        )
+
+        # Sequence: A -> B (1), B -> A (2, back to initial!), A -> C (3), C -> B (4, back to B!), B -> B (no alert)
+        transitions = [
+            (41, "model-B", "缓存保护提醒"),
+            (45, "model-A", "频繁切换模型告警（第 2 次"),
+            (50, "model-C", "频繁切换模型告警（第 3 次"),
+            (55, "model-B", "频繁切换模型告警（第 4 次"),
+        ]
+        for step_n, target_m, expected_phrase in transitions:
+            res = self._run_hook(
+                {
+                    "conversationId": "conv-pingpong",
+                    "hookEventName": "PreInvocation",
+                    "workspacePaths": [str(self.project)],
+                    "invocationNum": 0,
+                    "initialNumSteps": step_n,
+                    "transcriptPath": str(tr_mid),
+                    "modelName": target_m,
+                }
+            )
+            msg = res["injectSteps"][0]["systemMessage"]
+            self.assertEqual(msg["systemMessage"], "")
+            self.assertIn(expected_phrase, msg["metadata"]["user_markdown"])
+
+        # Staying on model-B must NOT fire another switch alert!
+        steady = self._run_hook(
+            {
+                "conversationId": "conv-pingpong",
+                "hookEventName": "PreInvocation",
+                "workspacePaths": [str(self.project)],
+                "invocationNum": 0,
+                "initialNumSteps": 56,
+                "transcriptPath": str(tr_mid),
+                "modelName": "model-B",
+            }
+        )
+        self.assertEqual(steady, {})
+
+        # Stop hook enforces 1-time handoff.md even at 90k tokens because model_switch_count >= 2!
+        stop_sw = self._run_hook(
+            {
+                "conversationId": "conv-pingpong",
+                "hookEventName": "Stop",
+                "workspacePaths": [str(self.project)],
+                "stepIdx": 56,
+                "transcriptPath": str(tr_mid),
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+            }
+        )
+        self.assertEqual(stop_sw.get("decision"), "continue")
+        self.assertIn("handoff.md", stop_sw.get("reason", ""))
+
+        # Verify status & report record all switches and emit multi-switch recommendation.
+        st_out = subprocess.check_output(
+            [sys.executable, str(self.engine), "status", str(self.project)],
+            text=True,
+            env=self.env,
+        )
+        self.assertIn("中途切换模型次数    : 5", st_out)  # 1 from conv-dedup + 4 from conv-pingpong
+
+        rep = json.loads(
+            subprocess.check_output(
+                [sys.executable, str(self.engine), "report", "--days", "30", "--json"],
+                text=True,
+                env=self.env,
+            )
+        )
+        self.assertEqual(rep["rules"]["model_switch_detected"]["count"], 5)
+        self.assertTrue(any("中途切换模型" in r for r in rep["recommendations"]))
 
 
 if __name__ == "__main__":
