@@ -592,6 +592,7 @@ def _update_global_status(
         "redundant_reads_bypassed": int(sess.get("redundant_reads_bypassed", 0)),
         "context_bombs_blocked": int(sess.get("context_bombs_blocked", 0)),
         "cache_drops_detected": int(sess.get("cache_drops_detected", 0)),
+        "cache_miss_tokens_burned": int(sess.get("cache_miss_tokens_burned", 0)),
         "idle_steps_detected": int(sess.get("idle_steps_detected", 0)),
         "model_switch_count": int(sess.get("model_switch_count", 0)),
         "model_switch_tokens_at_risk": int(sess.get("model_switch_tokens_at_risk", 0)),
@@ -610,6 +611,7 @@ def _update_global_status(
         "redundant_reads_bypassed",
         "context_bombs_blocked",
         "cache_drops_detected",
+        "cache_miss_tokens_burned",
         "idle_steps_detected",
         "model_switch_count",
         "model_switch_tokens_at_risk",
@@ -757,9 +759,11 @@ def _handle_hook_locked(
         "redundant_reads_bypassed": 0,
         "context_bombs_blocked": 0,
         "cache_drops_detected": 0,
+        "cache_miss_tokens_burned": 0,
         "idle_steps_detected": 0,
         "idle_streak": 0,
         "last_usage_step_seen": -1,
+        "last_usage_ts": 0.0,
         "handoffs_triggered": 0,
         "handoff_written_step": 0,
         "handoff_written_tokens": 0,
@@ -867,28 +871,47 @@ def _handle_hook_locked(
 
     # Evaluate exact per-step cache-hit drop and >200k idle streak ONCE per new usage step.
     if est_tokens > 0 and usage_step_idx > int(sess.get("last_usage_step_seen", -1)):
+        prev_usage_ts = float(sess.get("last_usage_ts") or 0.0)
+        now_ts = time.time()
+        idle_gap_sec = (now_ts - prev_usage_ts) if prev_usage_ts > 0 else 0.0
         sess["last_usage_step_seen"] = usage_step_idx
+        sess["last_usage_ts"] = now_ts
 
         # 1. Exact KV cache-hit drop detector (zero model impact!).
         if has_cache and est_tokens >= int(cfg.get("low_cache_min_tokens", 50000)):
             ratio = cached_tokens / est_tokens
             if ratio < float(cfg.get("low_cache_hit_ratio", 0.30)):
                 sess["cache_drops_detected"] = int(sess.get("cache_drops_detected", 0)) + 1
-                cause = (
-                    "可能因中途切换模型"
-                    if sess.get("initial_model") and sess.get("last_model") != sess.get("initial_model")
-                    else "可能因系统提示/前缀变动或缓存失效"
+                uncached_burned = max(0, est_tokens - cached_tokens)
+                sess["cache_miss_tokens_burned"] = (
+                    int(sess.get("cache_miss_tokens_burned", 0)) + uncached_burned
                 )
+                if sess.get("pending_model_switch") is not None or (
+                    sess.get("initial_model") and sess.get("last_model") != sess.get("initial_model")
+                ):
+                    cause = "中途切换模型击穿前缀"
+                    cause_code = "model_switch"
+                elif idle_gap_sec >= 240.0:
+                    mins = max(4, int(idle_gap_sec // 60))
+                    cause = f"空闲约 {mins} 分钟导致服务端 KV 缓存过期"
+                    cause_code = "idle_ttl_expired"
+                else:
+                    cause = "系统提示/前缀变动或服务端缓存淘汰"
+                    cause_code = "prefix_or_eviction"
                 banners = list(sess.get("pending_banners") or [])
                 banners.append(
-                    f"📉 **KV 缓存命中率骤降**：当前 {est_tokens:,} tokens 仅命中 **{ratio * 100:.1f}%**（{cause}）。"
+                    f"📉 **KV 缓存命中率骤降**：当前 {est_tokens:,} tokens 仅命中 **{ratio * 100:.1f}%**"
+                    f"（重算 ~{uncached_burned // 1000}k，原因：{cause}）。"
                 )
                 sess["pending_banners"] = banners[-5:]
                 _append_activity(
                     rt_dir,
                     session_id,
                     "CACHE_DROP",
-                    f"prompt={est_tokens} cached={cached_tokens} ratio={ratio:.3f} model={sess.get('last_model')}",
+                    (
+                        f"prompt={est_tokens} cached={cached_tokens} ratio={ratio:.3f} "
+                        f"cause={cause_code} model={sess.get('last_model')}"
+                    ),
                 )
                 _append_telemetry(
                     rt_dir,
@@ -897,8 +920,10 @@ def _handle_hook_locked(
                     "intervention",
                     {
                         "rule": "cache_drop_detected",
+                        "cause": cause_code,
                         "context_tokens": est_tokens,
                         "cached_tokens": cached_tokens,
+                        "uncached_burned": uncached_burned,
                         "cache_hit_ratio": round(ratio, 4),
                         "model": sess.get("last_model"),
                         "estimated_tokens_saved": 0,
@@ -1207,8 +1232,9 @@ def _handle_hook_locked(
                 or int(sess.get("est_tokens", 0)) >= int(cfg.get("context_bomb_min_tokens", 50000))
             ):
                 sess["context_bombs_blocked"] = int(sess.get("context_bombs_blocked", 0)) + 1
+                saved_est = bomb_tokens
                 sess["estimated_tokens_saved"] = (
-                    int(sess.get("estimated_tokens_saved", 0)) + bomb_tokens
+                    int(sess.get("estimated_tokens_saved", 0)) + saved_est
                 )
                 deny_reason = f"[Token-Saver 大输出防护] {bomb_msg}"
                 banner_tag = (
@@ -1614,7 +1640,7 @@ def cmd_status(workspace: Path, show_all: bool = False) -> int:
             return 0
         print("=== Token-Saver 全局跨项目状态总览 ===")
         print(
-            f"{'项目':<20} {'步数':>5} {'上下文':>9} {'缓存命中':>8} {'硬拦截':>6} {'交接省量':>11}  路径"
+            f"{'项目':<26} {'步数':>5} {'上下文':>9} {'缓存命中':>8} {'硬拦截':>6} {'交接省量':>11}  路径"
         )
         total_saved = 0
         for p_str in sorted(projects.keys()):
@@ -1636,9 +1662,9 @@ def cmd_status(workspace: Path, show_all: bool = False) -> int:
             )
             ho_saved = int(t.get("handoff_tokens_saved", 0))
             total_saved += int(t.get("estimated_tokens_saved", 0))
-            name = Path(p_str).name[:19]
+            name = Path(p_str).name[:25]
             print(
-                f"{name:<20} {steps:>5} {tok // 1000:>7}k {cr_str:>8} {blocks:>6} {ho_saved // 1000:>9}k  {p_str}"
+                f"{name:<26} {steps:>5} {tok // 1000:>7}k {cr_str:>8} {blocks:>6} {ho_saved // 1000:>9}k  {p_str}"
             )
         print(f"\n全项目累计预估节省 Tokens: ~{total_saved:,}")
         return 0
@@ -1671,7 +1697,10 @@ def cmd_status(workspace: Path, show_all: bool = False) -> int:
         f"(模型坚持绕过: {t.get('redundant_reads_bypassed', 0)})"
     )
     print(f"自动拦截大输出炸弹  : {t.get('context_bombs_blocked', 0)}")
-    print(f"KV 缓存骤降告警     : {t.get('cache_drops_detected', 0)}")
+    print(
+        f"KV 缓存骤降告警     : {t.get('cache_drops_detected', 0)} "
+        f"(冷重算总量: ~{int(t.get('cache_miss_tokens_burned', 0)):,} tokens)"
+    )
     print(
         f"中途切换模型次数    : {t.get('model_switch_count', 0)} "
         f"(缓存重算风险: ~{int(t.get('model_switch_tokens_at_risk', 0)):,} tokens)"

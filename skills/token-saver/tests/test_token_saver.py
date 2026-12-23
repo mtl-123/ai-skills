@@ -418,6 +418,18 @@ class TestTokenSaverEndToEnd(unittest.TestCase):
         )
 
         # 4. Cross-project status --all AND telemetry report --json both verify real handoff savings & advice!
+        # Also trigger a context bomb to assert its telemetry tokens_saved is accurately recorded (non-zero!).
+        bomb_res = self._run_hook(
+            {
+                "conversationId": "conv-heavy",
+                "hookEventName": "PreToolUse",
+                "workspacePaths": [str(self.project)],
+                "stepIdx": 205,
+                "toolCall": {"id": "b1", "name": "run_command", "args": {"CommandLine": "git log"}},
+            }
+        )
+        self.assertEqual(bomb_res["decision"], "deny")
+
         all_proc = subprocess.run(
             [sys.executable, str(self.engine), "status", "--all"],
             capture_output=True,
@@ -437,6 +449,8 @@ class TestTokenSaverEndToEnd(unittest.TestCase):
         )
         rep = json.loads(rep_proc.stdout)
         self.assertGreaterEqual(rep["handoff_tokens_saved"], 1_500_000)
+        self.assertGreaterEqual(rep["rules"]["context_bomb_blocked"]["tokens_saved"], 12000)
+        self.assertGreaterEqual(rep["hard_block_tokens_saved"], 12000)
         self.assertEqual(rep["rules"]["cache_drop_detected"]["count"], 1)
         self.assertEqual(rep["rules"]["idle_streak_detected"]["count"], 1)
         self.assertTrue(len(rep["recommendations"]) >= 1)
