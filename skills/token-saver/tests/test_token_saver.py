@@ -223,30 +223,23 @@ class TestTokenSaverEndToEnd(unittest.TestCase):
         self.assertIn("handoff.md", msg["metadata"]["user_markdown"])
         self.assertEqual(len(msg["metadata"]["user_markdown"].splitlines()), 1)
 
-        # 2. Stop hook enforces writing .token-saver/handoff.md ONCE when missing at hard epoch!
-        stop_enforce = self._run_hook(
+        # 2. Stop hook writes .token-saver/handoff.md locally with ZERO extra LLM turns (never blocks stop!)
+        stop_res = self._run_hook(
             {
                 "conversationId": "conv-epoch-1",
                 "hookEventName": "Stop",
                 "workspacePaths": [str(self.project)],
+                "transcriptPath": str(tr),
                 "terminationReason": "NO_TOOL_CALL",
                 "continuationActive": False,
             }
         )
-        self.assertEqual(stop_enforce.get("decision"), "continue")
-        self.assertIn("handoff.md", stop_enforce.get("reason", ""))
-
-        # Second Stop call (continuationActive=True) MUST NOT loop!
-        stop_done = self._run_hook(
-            {
-                "conversationId": "conv-epoch-1",
-                "hookEventName": "Stop",
-                "workspacePaths": [str(self.project)],
-                "terminationReason": "NO_TOOL_CALL",
-                "continuationActive": True,
-            }
-        )
-        self.assertEqual(stop_done, {})
+        self.assertEqual(stop_res, {})
+        ho_file = self.project / ".token-saver" / "handoff.md"
+        self.assertTrue(ho_file.is_file())
+        self.assertIn("token-saver:auto-local", ho_file.read_text(encoding="utf-8"))
+        # Clean up auto file before manual handoff resume test below.
+        ho_file.unlink()
 
         # 3. Simulate /compact shrinking transcript from 195k -> 20k -> auto-reset!
         tr.write_text('{"prompt_tokens": 20000}\n', encoding="utf-8")
@@ -644,7 +637,7 @@ class TestTokenSaverEndToEnd(unittest.TestCase):
         )
         self.assertEqual(steady, {})
 
-        # Stop hook enforces 1-time handoff.md even at 90k tokens because model_switch_count >= 2!
+        # Stop hook auto-generates handoff.md locally (0 extra LLM calls!) at 90k because model_switch_count >= 2!
         stop_sw = self._run_hook(
             {
                 "conversationId": "conv-pingpong",
@@ -656,8 +649,8 @@ class TestTokenSaverEndToEnd(unittest.TestCase):
                 "continuationActive": False,
             }
         )
-        self.assertEqual(stop_sw.get("decision"), "continue")
-        self.assertIn("handoff.md", stop_sw.get("reason", ""))
+        self.assertEqual(stop_sw, {})
+        self.assertTrue((self.project / ".token-saver" / "handoff.md").is_file())
 
         # Verify status & report record all switches and emit multi-switch recommendation.
         st_out = subprocess.check_output(

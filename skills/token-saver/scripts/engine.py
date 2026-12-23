@@ -559,6 +559,141 @@ def _mark_handoff_consumed(rt_dir: Path, session_id: str) -> None:
         pass
 
 
+def _clean_user_prompt(raw: str) -> str:
+    m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", raw, flags=re.S)
+    text = m.group(1) if m else raw
+    text = re.sub(r"<ADDITIONAL_METADATA>.*", "", text, flags=re.S)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:220]
+
+
+def _extract_recent_context_from_transcript(
+    transcript_path: str,
+) -> tuple[list[str], list[str]]:
+    """Extract last 3 user prompts & last 2 assistant conclusions purely locally (0 LLM tokens)."""
+    if not transcript_path:
+        return [], []
+    p = Path(transcript_path)
+    if not p.is_file():
+        return [], []
+    try:
+        size = p.stat().st_size
+        read_len = min(size, 262144)
+        with p.open("rb") as fh:
+            if size > read_len:
+                fh.seek(size - read_len)
+            tail = fh.read(read_len).decode("utf-8", errors="ignore")
+    except OSError:
+        return [], []
+
+    users: list[str] = []
+    replies: list[str] = []
+    for line in tail.splitlines():
+        s = line.strip()
+        if not s.startswith("{"):
+            continue
+        try:
+            obj = json.loads(s)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        t = obj.get("type")
+        content = str(obj.get("content") or "").strip()
+        if t == "USER_INPUT" and content:
+            cleaned = _clean_user_prompt(content)
+            if cleaned:
+                users.append(cleaned)
+        elif t == "PLANNER_RESPONSE" and content:
+            compact = re.sub(r"\s+", " ", content).strip()
+            if compact:
+                replies.append(compact[:360])
+    return users[-3:], replies[-2:]
+
+
+def _auto_write_local_handoff(
+    *,
+    workspace: Path,
+    rt_dir: Path,
+    transcript_path: str,
+    session_id: str,
+    steps: int,
+    tokens: int,
+    model: str,
+) -> bool:
+    """Generate/refresh .token-saver/handoff.md purely in Python (0 extra LLM calls, 0 tokens!)."""
+    branch, status, diff_stat = "", "", ""
+    try:
+        branch = subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=workspace,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+        ).strip()
+        status = subprocess.check_output(
+            ["git", "status", "--short"],
+            cwd=workspace,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+        ).strip()
+        diff_stat = subprocess.check_output(
+            ["git", "diff", "--stat"],
+            cwd=workspace,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+        ).strip()
+    except Exception:
+        pass
+
+    users, replies = _extract_recent_context_from_transcript(transcript_path)
+    status_lines = status.splitlines()[:25] if status else []
+    diff_lines = diff_stat.splitlines()[:20] if diff_stat else []
+
+    lines: list[str] = [
+        f"# Token-Saver 自动交接 ({_now_iso()})",
+        "<!-- token-saver:auto-local -->",
+        "",
+        f"- 工作区: `{workspace}` | 分支: `{branch or 'N/A'}`",
+        f"- 来源会话: `{session_id[:12]}` ({steps} 步 / ~{tokens // 1000}k tokens / `{model or 'auto'}`)",
+        "",
+    ]
+    if users:
+        lines.append("## 最近用户需求")
+        for u in users:
+            lines.append(f"- {u}")
+        lines.append("")
+    if replies:
+        lines.append("## 最新进展与结论")
+        for r in replies:
+            lines.append(f"- {r}")
+        lines.append("")
+    if status_lines:
+        lines.append("## 当前工作区变更 (`git status --short`)")
+        lines.append("```text")
+        lines.extend(status_lines)
+        lines.append("```")
+        lines.append("")
+    if diff_lines:
+        lines.append("## Diff 摘要 (`git diff --stat`)")
+        lines.append("```text")
+        lines.extend(diff_lines)
+        lines.append("```")
+        lines.append("")
+
+    hp = rt_dir / "handoff.md"
+    try:
+        tmp = hp.with_name(f".handoff.{os.getpid()}.tmp")
+        tmp.write_text("\n".join(lines[:95]) + "\n", encoding="utf-8")
+        os.replace(tmp, hp)
+        _save_handoff_meta(rt_dir, session_id, steps, tokens)
+        return True
+    except OSError:
+        return False
+
+
 def _save_handoff_meta(rt_dir: Path, session_id: str, steps: int, tokens: int) -> None:
     _save_json(
         rt_dir / "handoff_meta.json",
@@ -1431,7 +1566,7 @@ def _handle_hook_locked(
                 )
             else:
                 action_hint = (
-                    "本轮结束后将自动保存 `.token-saver/handoff.md`，建议新开对话再选目标模型以保缓存。"
+                    "本轮结束后将由本地引擎零 Token 自动生成 `.token-saver/handoff.md`，建议新开对话再选目标模型以保缓存。"
                 )
 
             if sw_count >= 2:
@@ -1466,7 +1601,7 @@ def _handle_hook_locked(
             if not emitted_switch_banner:
                 user_lines.append(
                     f"✂️ **Token-Saver 阶段收口**：已达 {steps} 步 / ~{tokens // 1000}k tokens。"
-                    "本轮结束后将自动保存/刷新 `.token-saver/handoff.md`（不打断当前推理，新开会话自动接力）。"
+                    "本轮结束后将由本地引擎零 Token 自动更新 `.token-saver/handoff.md`（0 额外额度消耗，新开会话自动接力）。"
                 )
             _append_activity(rt_dir, session_id, "EPOCH_HARD", f"steps={steps} est_tokens={tokens}")
         elif (
@@ -1572,50 +1707,45 @@ def _handle_hook_locked(
         if written_step > 0 and (steps - written_step) >= refresh_gap:
             sess["stop_handoff_forced"] = False
 
+        # ZERO-LLM-COST auto-handoff: write/refresh handoff.md purely in Python (NEVER force extra LLM turns!).
         sw_count_now = int(sess.get("model_switch_count", 0))
-        should_enforce_handoff = (
+        should_auto_handoff = (
             (steps >= step_hard or tokens >= tok_hard)
             or (sw_count_now >= 2 and tokens >= int(cfg.get("model_switch_min_tokens", 60000)))
         )
 
-        if (
-            is_antigravity
-            and not cont_active
-            and term_reason in ("NO_TOOL_CALL", "")
-            and should_enforce_handoff
-            and not has_fresh_handoff
-            and not bool(sess.get("stop_handoff_forced"))
-        ):
-            sess["stop_handoff_forced"] = True
-            action_label = "刷新" if written_step > 0 else "写入"
-            _append_activity(
-                rt_dir,
-                session_id,
-                "STOP_ENFORCE_HANDOFF",
-                f"steps={steps} est_tokens={tokens} -> {action_label} handoff.md",
-            )
-            _append_telemetry(
-                rt_dir,
-                workspace,
-                session_id,
-                "intervention",
-                {
-                    "rule": "handoff_refreshed" if written_step > 0 else "stop_enforce_handoff",
-                    "context_tokens": tokens,
-                    "steps": steps,
-                    "estimated_tokens_saved": 0,
-                },
-            )
-            result = {
-                "decision": "continue",
-                "reason": (
-                    f"[Token-Saver 自动交接兜底] 当前会话已达 {steps} 步 / ~{tokens // 1000}k tokens，"
-                    f"请用 1 步将最新已完成结论、变更文件和精确下一步{action_label} `.token-saver/handoff.md`（<=100 行），"
-                    "然后简短告知用户可直接新开会话（会自动接力）或执行 `/compact`。"
-                ),
-            }
-        else:
-            result = {}
+        if should_auto_handoff and not has_fresh_handoff:
+            action_label = "刷新" if written_step > 0 else "生成"
+            if _auto_write_local_handoff(
+                workspace=workspace,
+                rt_dir=rt_dir,
+                transcript_path=transcript_path,
+                session_id=session_id,
+                steps=steps,
+                tokens=tokens,
+                model=str(sess.get("last_model") or "auto"),
+            ):
+                sess["handoff_written_step"] = steps
+                sess["handoff_written_tokens"] = tokens
+                _append_activity(
+                    rt_dir,
+                    session_id,
+                    "AUTO_HANDOFF_LOCAL",
+                    f"steps={steps} est_tokens={tokens} -> 0-token 本地{action_label} handoff.md",
+                )
+                _append_telemetry(
+                    rt_dir,
+                    workspace,
+                    session_id,
+                    "intervention",
+                    {
+                        "rule": "handoff_refreshed" if written_step > 0 else "auto_handoff_local",
+                        "context_tokens": tokens,
+                        "steps": steps,
+                        "estimated_tokens_saved": 0,
+                    },
+                )
+        result = {}
 
     sess["updated_at"] = time.time()
     all_state[session_id] = sess
