@@ -56,6 +56,11 @@ class TestTokenSaverEndToEnd(unittest.TestCase):
         )
         return json.loads(proc.stdout)
 
+    def _enable_guard_mode(self) -> None:
+        cfg_dir = self.project / ".token-saver"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "config.json").write_text(json.dumps({"mode": "guard"}), encoding="utf-8")
+
     def test_auto_activation_and_any_model_compatibility(self) -> None:
         # Works with ANY arbitrary model name (no model restriction!).
         res = self._run_hook(
@@ -76,6 +81,7 @@ class TestTokenSaverEndToEnd(unittest.TestCase):
         self.assertIn(".token-saver/", (self.project / ".gitignore").read_text(encoding="utf-8"))
 
     def test_stuck_failing_loop_circuit_breaker_and_edit_reset(self) -> None:
+        self._enable_guard_mode()
         base = {
             "conversationId": "conv-loop",
             "workspacePaths": [str(self.project)],
@@ -115,6 +121,7 @@ class TestTokenSaverEndToEnd(unittest.TestCase):
         self.assertEqual(pre4["decision"], "allow")
 
     def test_redundant_read_and_context_bomb_blocked(self) -> None:
+        self._enable_guard_mode()
         app_py = self.project / "app.py"
         app_py.write_text("print('hello')\n" * 50, encoding="utf-8")
         big_log = self.project / "huge.log"
@@ -264,6 +271,7 @@ class TestTokenSaverEndToEnd(unittest.TestCase):
             {
                 "conversationId": "conv-epoch-2",
                 "hookEventName": "SessionStart",
+                "resume_handoff": True,
                 "workspacePaths": [str(self.project)],
                 "modelName": "model-gamma",
             }
@@ -284,7 +292,8 @@ class TestTokenSaverEndToEnd(unittest.TestCase):
         )
         self.assertEqual(third["injectSteps"][0]["systemMessage"]["systemMessage"], "")
 
-        # 4. Claude Code PreToolUse deny dialect check.
+        # 4. Claude Code PreToolUse deny dialect check (under explicit guard mode).
+        self._enable_guard_mode()
         cc_deny = self._run_hook(
             {
                 "session_id": "cc-1",
@@ -378,6 +387,7 @@ class TestTokenSaverEndToEnd(unittest.TestCase):
             {
                 "conversationId": "conv-fresh",
                 "hookEventName": "SessionStart",
+                "resume_handoff": True,
                 "workspacePaths": [str(self.project)],
                 "modelName": "any-model",
             }
@@ -411,7 +421,8 @@ class TestTokenSaverEndToEnd(unittest.TestCase):
         )
 
         # 4. Cross-project status --all AND telemetry report --json both verify real handoff savings & advice!
-        # Also trigger a context bomb to assert its telemetry tokens_saved is accurately recorded (non-zero!).
+        # Also trigger a context bomb under guard mode to assert its telemetry tokens_saved is recorded (non-zero!).
+        self._enable_guard_mode()
         bomb_res = self._run_hook(
             {
                 "conversationId": "conv-heavy",
@@ -441,7 +452,7 @@ class TestTokenSaverEndToEnd(unittest.TestCase):
             env=self.env,
         )
         rep = json.loads(rep_proc.stdout)
-        self.assertGreaterEqual(rep["handoff_tokens_saved"], 1_500_000)
+        self.assertGreaterEqual(rep["handoff_tokens_saved"], 150_000)
         self.assertGreaterEqual(rep["rules"]["context_bomb_blocked"]["tokens_saved"], 12000)
         self.assertGreaterEqual(rep["hard_block_tokens_saved"], 12000)
         self.assertEqual(rep["rules"]["cache_drop_detected"]["count"], 1)
@@ -669,6 +680,98 @@ class TestTokenSaverEndToEnd(unittest.TestCase):
         )
         self.assertEqual(rep["rules"]["model_switch_detected"]["count"], 5)
         self.assertTrue(any("中途切换模型" in r for r in rep["recommendations"]))
+
+    def test_observe_mode_default_zero_hit_ratio_weighted_cache_and_live_monitor(self) -> None:
+        # 1. Default mode is zero-intervention "observe": logs would_block and returns allow!
+        obs = self._run_hook(
+            {
+                "conversationId": "conv-obs",
+                "hookEventName": "PreToolUse",
+                "workspacePaths": [str(self.project)],
+                "stepIdx": 10,
+                "toolCall": {"id": "o1", "name": "run_command", "args": {"CommandLine": "git log"}},
+            }
+        )
+        self.assertEqual(obs["decision"], "allow")
+        state = json.loads((self.project / ".token-saver" / ".state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["conv-obs"]["would_block_count"], 1)
+        self.assertEqual(state["conv-obs"]["context_bombs_blocked"], 0)
+
+        # 2. Explicit 0% cache hit is preserved (0.0, NOT None/N/A), adjacent model switch attributed via event_ts,
+        # and weighted cache hit ratio is calculated accurately (cached_sum / prompt_sum).
+        tr = self.project / "tr_zero_cache.jsonl"
+        now_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 30))
+        now_utc2 = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 10))
+        rows = [
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "created_at": now_utc,
+                "model": "model-A",
+                "input_tokens": 10000,
+                "cache_read_tokens": 190000,
+                "output_tokens": 500,
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "created_at": now_utc2,
+                "model": "model-B",
+                "input_tokens": 200000,
+                "cache_read_tokens": 0,
+                "output_tokens": 400,
+            },
+        ]
+        tr.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        self._run_hook(
+            {
+                "conversationId": "conv-obs",
+                "hookEventName": "Stop",
+                "workspacePaths": [str(self.project)],
+                "stepIdx": 2,
+                "transcriptPath": str(tr),
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+            }
+        )
+        st = json.loads((self.project / ".token-saver" / "status.json").read_text(encoding="utf-8"))
+        self.assertEqual(st["sessions"]["conv-obs"]["cache_hit_ratio"], 0.0)
+        self.assertEqual(st["sessions"]["conv-obs"]["model_calls"], 2)
+        act_log = (self.project / ".token-saver" / "activity.log").read_text(encoding="utf-8")
+        self.assertIn("cause=adjacent_model_switch", act_log)
+
+        rep = json.loads(
+            subprocess.check_output(
+                [sys.executable, str(self.engine), "report", "--days", "30", "--json"],
+                text=True,
+                env=self.env,
+            )
+        )
+        # Weighted ratio = 190,000 / 400,000 = 0.475 (exact!).
+        self.assertAlmostEqual(rep["avg_cache_hit_ratio"], 0.475, places=3)
+        self.assertEqual(rep["measured"]["model_calls"], 2)
+        self.assertEqual(rep["measured"]["uncached_input_tokens"], 210000)
+        self.assertEqual(rep["measured"]["cached_input_tokens"], 190000)
+        self.assertEqual(rep["measured"]["cold_cache_uncached_burned"], 200000)
+        self.assertEqual(rep["rules"]["would_context_bomb_blocked"]["count"], 1)
+
+        # 3. Verify 0-LLM-token live_monitor.py --once scans transcripts cleanly.
+        live_mon = self.engine.with_name("live_monitor.py")
+        fake_brain = Path(self.tmp.name) / "fake_brain"
+        conv_logs = fake_brain / "conv-live-001" / ".system_generated" / "logs"
+        conv_logs.mkdir(parents=True)
+        (conv_logs / "transcript.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        mon_out = subprocess.check_output(
+            [sys.executable, str(live_mon), "--once", "--brain-dir", str(fake_brain), "--out-dir", self.env["TOKEN_SAVER_HOME"]],
+            text=True,
+            env=self.env,
+        )
+        self.assertIn("Token-Saver 实时监控看板", mon_out)
+        snap = json.loads((Path(self.env["TOKEN_SAVER_HOME"]) / "live_snapshot.json").read_text(encoding="utf-8"))
+        self.assertEqual(snap["last_5m"]["calls"], 2)
+        self.assertEqual(snap["last_5m"]["cold_cnt"], 1)
+        self.assertEqual(snap["last_5m"]["cold_u"], 200000)
+        self.assertTrue((Path(self.env["TOKEN_SAVER_HOME"]) / "live_dashboard.md").is_file())
 
 
 if __name__ == "__main__":

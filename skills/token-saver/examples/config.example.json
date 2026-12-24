@@ -1,5 +1,6 @@
 {
   "enabled": true,
+  "mode": "observe",
   "show_session_start_banner": true,
   "show_intervention_banners": true,
   "step_checkpoint": 100,
